@@ -816,6 +816,78 @@ describe("sampleCameraPath", () => {
     );
   });
 
+  it("checks adjacent spans only during a part target's handoffs", () => {
+    // On this straight path, the middle part aims from x=0 to 4.
+    // The two quarter-span transitions extend its influence to [-1, 5].
+    const views = cameraViewsFromTrajectory(
+      [
+        [-4, 1, 0],
+        [0, 1, 0],
+        [4, 1, 0],
+        [8, 1, 0],
+      ],
+      START,
+    );
+    const clearAt = (x: number) => {
+      const target: TrajectoryPoint = [x, 1, 0];
+      views[1]!.lookAtTarget = target;
+      return partLookAtTargetIsClearOfPath(views, target, false, 0.02);
+    };
+
+    expect(clearAt(-1.03)).toBe(true);
+    expect(clearAt(-1.01)).toBe(false);
+    expect(clearAt(-0.5)).toBe(false);
+    expect(clearAt(2)).toBe(false);
+    expect(clearAt(4.5)).toBe(false);
+    expect(clearAt(5.01)).toBe(false);
+    expect(clearAt(5.03)).toBe(true);
+  });
+
+  it("limits the first part's incoming handoff to the end of a loop", () => {
+    const views = cameraViewsFromTrajectory(
+      [
+        [0, 1, 0],
+        [4, 1, 0],
+        [4, 1, 4],
+        [0, 1, 4],
+      ],
+      START,
+    );
+    const path = sampleCameraPath(views, 65, { closedLoop: true });
+    const clearAt = (frame: number) => {
+      const target = path[frame]!.position;
+      views[0]!.lookAtTarget = target;
+      return partLookAtTargetIsClearOfPath(views, target, true, 0.02);
+    };
+
+    expect(clearAt(56)).toBe(true);
+    expect(clearAt(62)).toBe(false);
+  });
+
+  it("keeps the original clearance samples near a bend", () => {
+    const views = cameraViewsFromTrajectory(
+      [
+        [0, 1, 0],
+        [3, 1, 0],
+        [3, 1, 3],
+        [6, 1, 3],
+      ],
+      START,
+    );
+    const target: TrajectoryPoint = [2.32039, 1, -0.27799];
+    views[0]!.lookAtTarget = target;
+    const frame = sampleCameraPath(views, 31)[7]!;
+    expect(
+      new THREE.Vector3(...frame.position).distanceTo(
+        new THREE.Vector3(...target),
+      ),
+    ).toBeLessThan(0.06);
+    expect(cameraTargetIsClearOfPath(views, target, false, 0.06)).toBe(false);
+    expect(partLookAtTargetIsClearOfPath(views, target, false, 0.06)).toBe(
+      false,
+    );
+  });
+
   it("keeps a level point-target horizon near vertical shots", () => {
     const target: [number, number, number] = [0, 10, 0];
     const aims: [number, number][] = [

@@ -1362,12 +1362,45 @@ export function cameraTargetIsClearOfPath(
   allowBelowFloor = false,
 ): boolean {
   if (views.length < 2) return true;
-  const minimumY = allowBelowFloor ? -Infinity : TRAJECTORY_FLOOR_Y;
-  const path = normalizedCameraPath(views, closedLoop);
-  const curve = cameraPathCurve(path.views, path.closed, minimumY);
-  const subdivisionCount = Math.max(256, path.views.length * 64);
-  const segmentCount = path.closed ? path.views.length : path.views.length - 1;
   const includedSpans = spanIndexes ? new Set(spanIndexes) : null;
+  return targetIsClearAlongPath(
+    normalizedCameraPath(views, closedLoop),
+    target,
+    clearance,
+    allowBelowFloor,
+    includedSpans ? (span) => includedSpans.has(span) : undefined,
+  );
+}
+
+function targetIsClearAlongPath(
+  path: ReturnType<typeof normalizedCameraPath>,
+  target: TrajectoryPoint,
+  clearance: number,
+  allowBelowFloor: boolean,
+  affectsAim?: (span: number, amount: number) => boolean,
+): boolean {
+  const minimumY = allowBelowFloor ? -Infinity : TRAJECTORY_FLOOR_Y;
+  const curve = cameraPathCurve(path.views, path.closed, minimumY);
+  const segmentCount = path.closed ? path.views.length : path.views.length - 1;
+  const subdivisionCount = Math.max(256, path.views.length * 64);
+  const progresses = Array.from(
+    { length: subdivisionCount + 1 },
+    (_, index) => index / subdivisionCount,
+  );
+  if (affectsAim) {
+    // Split chords at the same handoffs as partialLookAtQuaternion without
+    // moving any of the samples used by the whole-path clearance check.
+    for (let span = 0; span < segmentCount; span += 1) {
+      for (const amount of [
+        0,
+        PART_DIRECTION_HANDOFF,
+        1 - PART_DIRECTION_HANDOFF,
+      ]) {
+        progresses.push((span + amount) / segmentCount);
+      }
+    }
+    progresses.sort((a, b) => a - b);
+  }
   const targetVector = new THREE.Vector3(...target);
   const closest = new THREE.Vector3();
   let previous = cameraPositionAtProgress(
@@ -1379,22 +1412,22 @@ export function cameraTargetIsClearOfPath(
     false,
     minimumY,
   );
-  for (let index = 1; index <= subdivisionCount; index += 1) {
-    const progress = index / subdivisionCount;
+  for (let index = 1; index < progresses.length; index += 1) {
+    const progress = progresses[index]!;
+    const start = progresses[index - 1]!;
+    if (start === progress) continue;
     const current = cameraPositionAtProgress(
       path.views,
       curve,
       progress,
       path.closed,
       false,
-      index === subdivisionCount,
+      progress === 1,
       minimumY,
     );
-    const spanIndex = Math.min(
-      Math.floor(((index - 0.5) / subdivisionCount) * segmentCount),
-      segmentCount - 1,
-    );
-    if (includedSpans && !includedSpans.has(spanIndex)) {
+    const midpoint = ((start + progress) / 2) * segmentCount;
+    const spanIndex = Math.floor(midpoint);
+    if (affectsAim && !affectsAim(spanIndex, midpoint - spanIndex)) {
       previous = current;
       continue;
     }
@@ -1418,30 +1451,21 @@ export function partLookAtTargetIsClearOfPath(
 ): boolean {
   if (views.length < 2) return true;
   const path = normalizedCameraPath(views, closedLoop);
-  const spanCount = path.closed ? path.views.length : path.views.length - 1;
-  const targetSpans = Array.from({ length: spanCount }, (_, spanIndex) =>
+  const targetsPoint = (span: number) =>
     sameOptionalTrajectoryPoint(
-      lookAtTargetForSpan(path.views, spanIndex, path.closed),
+      lookAtTargetForSpan(path.views, span, path.closed),
       target,
-    ) ||
-    sameOptionalTrajectoryPoint(
-      lookAtTargetForSpan(path.views, spanIndex - 1, path.closed),
-      target,
-    ) ||
-    sameOptionalTrajectoryPoint(
-      lookAtTargetForSpan(path.views, spanIndex + 1, path.closed),
-      target,
-    )
-      ? spanIndex
-      : null,
-  ).filter((spanIndex): spanIndex is number => spanIndex !== null);
-  return cameraTargetIsClearOfPath(
-    views,
+    );
+
+  return targetIsClearAlongPath(
+    path,
     target,
-    closedLoop,
     clearance,
-    targetSpans,
     allowBelowFloor,
+    (span, amount) =>
+      targetsPoint(span) ||
+      (amount < PART_DIRECTION_HANDOFF && targetsPoint(span - 1)) ||
+      (amount > 1 - PART_DIRECTION_HANDOFF && targetsPoint(span + 1)),
   );
 }
 
